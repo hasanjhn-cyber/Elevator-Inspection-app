@@ -1,0 +1,437 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download Gradle
+        run: |
+          wget -q https://services.gradle.org/distributions/gradle-8.5-bin.zip
+          unzip -q gradle-8.5-bin.zip
+          echo "$PWD/gradle-8.5/bin" >> $GITHUB_PATH
+
+      - name: Download Vosk model and libs
+        run: |
+          mkdir -p app/src/main/assets/model-fa
+          curl -fL -o /tmp/model.zip https://alphacephei.com/vosk/models/vosk-model-small-fa-0.4.zip
+          unzip -q /tmp/model.zip -d /tmp/model_extract
+          cp -r /tmp/model_extract/*/* app/src/main/assets/model-fa/
+          curl -fL -o app/src/main/assets/html2canvas.min.js https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js
+          curl -fL -o app/src/main/assets/jspdf.umd.min.js https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js
+
+      - name: Patch HTML and add files
+        run: |
+          HTML_FILE=$(grep -rl "بازدید میدانی\|html2canvas" --exclude-dir=.git --exclude-dir=.github . | head -n 1)
+          if [ -z "$HTML_FILE" ]; then echo "No HTML file found!"; exit 1; fi
+          cp "$HTML_FILE" app/src/main/assets/index.html
+          python3 - <<'PY'
+          p='app/src/main/assets/index.html'
+          s=open(p,encoding='utf-8').read()
+          s=s.replace('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js','html2canvas.min.js')
+          s=s.replace('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js','jspdf.umd.min.js')
+          polyfill = r'''
+          <script>
+          (function(){
+            var ac=null,proc=null,stream=null,srcNode=null;
+            window.__voskRec=null;
+            window.__voskOnPartial=function(t){ var r=window.__voskRec; if(r&&r.onresult){ r.onresult({resultIndex:0,results:[{0:{transcript:t},isFinal:false,length:1}]}); } };
+            window.__voskOnFinal=function(t){ var r=window.__voskRec; if(r&&r.onresult){ r.onresult({resultIndex:0,results:[{0:{transcript:t},isFinal:true,length:1}]}); } };
+            window.__voskOnError=function(m){ var r=window.__voskRec; if(r&&r.onerror){ r.onerror({error:'audio-capture',message:m}); } };
+            window.__voskOnEnd=function(){ var r=window.__voskRec; window.__voskRec=null; if(r&&r.onend){ r.onend(); } };
+            function VoskSR(){
+              this.lang='fa-IR'; this.continuous=true; this.interimResults=true;
+              this.onstart=null; this.onaudiostart=null; this.onspeechstart=null; this.onresult=null; this.onerror=null; this.onend=null;
+            }
+            VoskSR.prototype.start=function(){
+              var self=this; window.__voskRec=this;
+              if(!window.AndroidVosk){ self.onerror&&self.onerror({error:'audio-capture'}); return; }
+              try{ window.AndroidVosk.start(); }catch(e){ self.onerror&&self.onerror({error:'audio-capture'}); return; }
+              navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}}).then(function(st){
+                stream=st;
+                var AC=window.AudioContext||window.webkitAudioContext;
+                try{ ac=new AC({sampleRate:16000}); }catch(e){ ac=new AC(); }
+                if(ac.state==='suspended'){ ac.resume(); }
+                srcNode=ac.createMediaStreamSource(st);
+                proc=ac.createScriptProcessor(2048,1,1);
+                proc.onaudioprocess=function(ev){
+                  var inp=ev.inputBuffer.getChannelData(0);
+                  var ratio=ac.sampleRate/16000;
+                  var outLen=ratio>1.01?Math.floor(inp.length/ratio):inp.length;
+                  var int16=new Int16Array(outLen);
+                  if(ratio>1.01){
+                    for(var i=0;i<outLen;i++){
+                      var v=inp[Math.floor(i*ratio)]||0;
+                      int16[i]=Math.max(-1,Math.min(1,v))*0x7FFF;
+                    }
+                  } else {
+                    for(var i=0;i<inp.length;i++){
+                      int16[i]=Math.max(-1,Math.min(1,inp[i]))*0x7FFF;
+                    }
+                  }
+                  var bytes=new Uint8Array(int16.buffer);
+                  var bin='',ch=0x8000;
+                  for(var i=0;i<bytes.length;i+=ch){ bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+ch)); }
+                  try{ window.AndroidVosk.acceptPcm(btoa(bin)); }catch(e){}
+                };
+                srcNode.connect(proc); proc.connect(ac.destination);
+                setTimeout(function(){ self.onstart&&self.onstart(); self.onaudiostart&&self.onaudiostart(); },30);
+              }).catch(function(err){
+                self.onerror&&self.onerror({error:'audio-capture',message:String(err)});
+              });
+            };
+            VoskSR.prototype.stop=function(){
+              var self=this;
+              try{ proc&&proc.disconnect(); srcNode&&srcNode.disconnect(); stream&&stream.getTracks().forEach(function(t){t.stop();}); ac&&ac.close(); }catch(e){}
+              proc=null; srcNode=null; stream=null; ac=null;
+              try{ window.AndroidVosk&&window.AndroidVosk.stop(); }catch(e){}
+              setTimeout(function(){ self.onend&&self.onend(); },80);
+            };
+            VoskSR.prototype.abort=function(){ this.stop(); };
+            window.SpeechRecognition=VoskSR;
+            window.webkitSpeechRecognition=VoskSR;
+            var origClick=HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click=function(){
+              if(this.download && this.href && this.href.startsWith('blob:')){
+                var fn=this.download, url=this.href;
+                fetch(url).then(function(r){return r.blob();}).then(function(b){
+                  var fr=new FileReader();
+                  fr.onload=function(){
+                    var b64=fr.result;
+                    if(window.AndroidBridge){ window.AndroidBridge.saveBase64(fn,b64,b.type||'application/octet-stream'); }
+                  };
+                  fr.readAsDataURL(b);
+                }).catch(function(){});
+                return;
+              }
+              return origClick.call(this);
+            };
+          })();
+          </script>
+          '''
+          s=s.replace('</body>', polyfill+'</body>')
+          open(p,'w',encoding='utf-8').write(s)
+          print('HTML patched')
+          PY
+
+      - name: Generate Android project files
+        run: |
+          cat > settings.gradle <<'EOF'
+          rootProject.name = "ElevatorInspection"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          buildscript {
+              ext.kotlin_version = '1.9.22'
+              repositories { google(); mavenCentral() }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.2.2'
+                  classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+              }
+          }
+          allprojects { repositories { google(); mavenCentral() } }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+          mkdir -p app/src/main/java/com/elevator/inspection app/src/main/res/values
+          cat > app/build.gradle <<'EOF'
+          apply plugin: 'com.android.application'
+          apply plugin: 'kotlin-android'
+          android {
+              namespace 'com.elevator.inspection'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.elevator.inspection"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          dependencies {
+              implementation 'com.alphacephei:vosk-android:0.3.47'
+              implementation 'net.java.dev.jna:jna:5.13.0@aar'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <application
+                  android:label="بازدید آسانسور"
+                  android:icon="@android:drawable/ic_menu_camera"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:usesCleartextTraffic="true">
+                  <activity android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/elevator/inspection/MainActivity.kt <<'EOF'
+          package com.elevator.inspection
+
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.content.ContentValues
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.provider.MediaStore
+          import android.util.Base64
+          import android.view.ViewGroup
+          import android.webkit.*
+          import android.widget.Toast
+          import org.json.JSONObject
+          import org.vosk.Model
+          import org.vosk.Recognizer
+          import java.io.File
+
+          class MainActivity : Activity() {
+              private lateinit var webView: WebView
+              @Volatile private var model: Model? = null
+              @Volatile private var recognizer: Recognizer? = null
+              private var lastPartial = ""
+              private var filePathCallback: ValueCallback<Array<Uri>>? = null
+              private var cameraUri: Uri? = null
+
+              @SuppressLint("SetJavaScriptEnabled")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 100)
+                  }
+                  webView = WebView(this)
+                  webView.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                  setContentView(webView)
+                  webView.settings.javaScriptEnabled = true
+                  webView.settings.domStorageEnabled = true
+                  webView.settings.mediaPlaybackRequiresUserGesture = false
+                  webView.settings.allowFileAccess = true
+                  webView.settings.allowContentAccess = true
+                  webView.addJavascriptInterface(VoskBridge(), "AndroidVosk")
+                  webView.addJavascriptInterface(DownloadBridge(), "AndroidBridge")
+                  webView.webChromeClient = object : WebChromeClient() {
+                      override fun onPermissionRequest(request: PermissionRequest?) {
+                          runOnUiThread { request?.grant(request.resources) }
+                      }
+                      override fun onShowFileChooser(webView: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+                          filePathCallback?.onReceiveValue(null)
+                          filePathCallback = callback
+                          val accept = params?.acceptTypes?.joinToString(",") ?: ""
+                          try {
+                              if (accept.contains("audio")) {
+                                  val intent = Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION)
+                                  startActivityForResult(intent, 1001)
+                              } else if (params?.isCaptureEnabled == true) {
+                                  val values = ContentValues().apply {
+                                      put(MediaStore.MediaColumns.DISPLAY_NAME, "photo_" + System.currentTimeMillis() + ".jpg")
+                                      put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                                  }
+                                  cameraUri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                  val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                                  intent.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri)
+                                  startActivityForResult(intent, 1002)
+                              } else {
+                                  val intent = Intent(Intent.ACTION_GET_CONTENT)
+                                  intent.addCategory(Intent.CATEGORY_OPENABLE)
+                                  intent.type = if (accept.contains("image")) "image/*" else "*/*"
+                                  startActivityForResult(Intent.createChooser(intent, "انتخاب فایل"), 1003)
+                              }
+                              return true
+                          } catch (e: Exception) {
+                              filePathCallback?.onReceiveValue(null)
+                              filePathCallback = null
+                              return false
+                          }
+                      }
+                  }
+                  webView.webViewClient = object : WebViewClient() {
+                      override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                          val url = request?.url?.toString() ?: return null
+                          val prefix = "https://appassets.androidplatform.net/"
+                          if (url.startsWith(prefix)) {
+                              val path = url.removePrefix(prefix).substringBefore("?").ifEmpty { "index.html" }
+                              return try {
+                                  val input = assets.open(path)
+                                  val mime = when {
+                                      path.endsWith(".html") -> "text/html"
+                                      path.endsWith(".js") -> "application/javascript"
+                                      path.endsWith(".css") -> "text/css"
+                                      path.endsWith(".png") -> "image/png"
+                                      path.endsWith(".jpg") -> "image/jpeg"
+                                      path.endsWith(".woff2") -> "font/woff2"
+                                      else -> "application/octet-stream"
+                                  }
+                                  WebResourceResponse(mime, "UTF-8", input)
+                              } catch (e: Exception) { null }
+                          }
+                          return null
+                      }
+                  }
+                  webView.loadUrl("https://appassets.androidplatform.net/index.html")
+                  Thread { initVosk() }.start()
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  val cb = filePathCallback ?: return
+                  filePathCallback = null
+                  var uris: Array<Uri>? = null
+                  if (resultCode == RESULT_OK) {
+                      when (requestCode) {
+                          1001, 1003 -> {
+                              val u = data?.data
+                              if (u != null) uris = arrayOf(u)
+                          }
+                          1002 -> {
+                              if (cameraUri != null) uris = arrayOf(cameraUri)
+                          }
+                      }
+                  }
+                  cb.onReceiveValue(uris)
+              }
+
+              private fun initVosk() {
+                  try {
+                      val dir = File(filesDir, "model-fa")
+                      if (!dir.exists() || !File(dir, "conf/mfcc.conf").exists()) {
+                          copyAssetDir("model-fa", dir)
+                      }
+                      val m = Model(dir.absolutePath)
+                      model = m
+                      recognizer = Recognizer(m, 16000.0f)
+                  } catch (e: Exception) {
+                      runOnUiThread { Toast.makeText(this, "مدل تشخیص گفتار بارگذاری نشد: ${e.message}", Toast.LENGTH_LONG).show() }
+                  }
+              }
+
+              private fun copyAssetDir(assetPath: String, dest: File) {
+                  val list = assets.list(assetPath) ?: return
+                  if (list.isEmpty()) {
+                      dest.parentFile?.mkdirs()
+                      assets.open(assetPath).use { inp -> dest.outputStream().use { inp.copyTo(it) } }
+                  } else {
+                      dest.mkdirs()
+                      for (item in list) copyAssetDir("$assetPath/$item", File(dest, item))
+                  }
+              }
+
+              inner class VoskBridge {
+                  @JavascriptInterface @Synchronized
+                  fun start() {
+                      lastPartial = ""
+                      try { recognizer?.reset() } catch (e: Exception) {}
+                  }
+                  @JavascriptInterface @Synchronized
+                  fun acceptPcm(b64: String) {
+                      val rec = recognizer ?: return
+                      try {
+                          val bytes = Base64.decode(b64, Base64.DEFAULT)
+                          val isEnd = rec.acceptWaveForm(bytes, bytes.length)
+                          val partial = JSONObject(rec.partialResult).optString("partial", "")
+                          if (partial.isNotEmpty() && partial != lastPartial) {
+                              lastPartial = partial
+                              runOnUiThread { webView.evaluateJavascript("window.__voskOnPartial(${JSONObject.quote(partial)})", null) }
+                          }
+                          if (isEnd) {
+                              val text = JSONObject(rec.result).optString("text", "")
+                              if (text.isNotEmpty()) {
+                                  lastPartial = ""
+                                  runOnUiThread { webView.evaluateJavascript("window.__voskOnFinal(${JSONObject.quote(text)})", null) }
+                              }
+                          }
+                      } catch (e: Exception) {}
+                  }
+                  @JavascriptInterface @Synchronized
+                  fun stop() {
+                      val rec = recognizer ?: return
+                      try {
+                          val text = JSONObject(rec.finalResult).optString("text", "")
+                          if (text.isNotEmpty()) {
+                              runOnUiThread { webView.evaluateJavascript("window.__voskOnFinal(${JSONObject.quote(text)})", null) }
+                          }
+                      } catch (e: Exception) {}
+                      runOnUiThread { webView.evaluateJavascript("window.__voskOnEnd && window.__voskOnEnd()", null) }
+                  }
+              }
+
+              inner class DownloadBridge {
+                  @JavascriptInterface
+                  fun saveBase64(filename: String, b64: String, mime: String) {
+                      Thread {
+                          try {
+                              val clean = b64.substringAfter(",")
+                              val bytes = Base64.decode(clean, Base64.DEFAULT)
+                              if (Build.VERSION.SDK_INT >= 29) {
+                                  val values = ContentValues().apply {
+                                      put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+                                      put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                                      put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                  }
+                                  val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                  uri?.let {
+                                      contentResolver.openOutputStream(it)?.use { out -> out.write(bytes) }
+                                      runOnUiThread { Toast.makeText(this@MainActivity, "ذخیره شد: Download/$filename", Toast.LENGTH_LONG).show() }
+                                  }
+                              } else {
+                                  val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                                  dir.mkdirs()
+                                  val f = File(dir, filename)
+                                  f.writeBytes(bytes)
+                                  runOnUiThread { Toast.makeText(this@MainActivity, "ذخیره شد: ${f.absolutePath}", Toast.LENGTH_LONG).show() }
+                              }
+                          } catch (e: Exception) {
+                              runOnUiThread { Toast.makeText(this@MainActivity, "خطا در ذخیره فایل: ${e.message}", Toast.LENGTH_LONG).show() }
+                          }
+                      }.start()
+                  }
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: elevator-inspection-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
