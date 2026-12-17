@@ -34,27 +34,14 @@ jobs:
 
       - name: Patch HTML and add files
         run: |
-          # فقط فایل HTML واقعی برنامه را پیدا کن
-          HTML_FILE=$(grep -rl "بازدید میدانی آسانسور" --include="*.html" . | head -n 1)
-          if [ -z "$HTML_FILE" ]; then
-            echo "No valid HTML file found!"
-            exit 1
-          fi
-          echo "Found HTML: $HTML_FILE"
+          HTML_FILE=$(find . -maxdepth 2 -name "*.html" ! -path "./.git/*" | head -n 1)
+          if [ -z "$HTML_FILE" ]; then echo "No HTML file found!"; exit 1; fi
           cp "$HTML_FILE" app/src/main/assets/index.html
-
-          # اطمینان از اینکه فایل کپی‌شده واقعاً HTML است
-          if ! grep -q "<html" app/src/main/assets/index.html; then
-            echo "Copied file is not valid HTML!"
-            exit 1
-          fi
-
           python3 - <<'PY'
           p='app/src/main/assets/index.html'
           s=open(p,encoding='utf-8').read()
           s=s.replace('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js','html2canvas.min.js')
           s=s.replace('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js','jspdf.umd.min.js')
-
           polyfill = r'''
           <script>
           (function(){
@@ -136,7 +123,7 @@ jobs:
           '''
           s=s.replace('</body>', polyfill+'</body>')
           open(p,'w',encoding='utf-8').write(s)
-          print('HTML patched successfully')
+          print('HTML patched')
           PY
 
       - name: Generate Android project files
@@ -314,7 +301,7 @@ jobs:
                                       else -> "application/octet-stream"
                                   }
                                   WebResourceResponse(mime, "UTF-8", input)
-                              } catch (e: Throwable) { null }
+                              } catch (e: Exception) { null }
                           }
                           return null
                       }
@@ -352,7 +339,7 @@ jobs:
                       val m = Model(dir.absolutePath)
                       model = m
                       recognizer = Recognizer(m, 16000.0f)
-                  } catch (e: Throwable) {
+                  } catch (e: Exception) {
                       runOnUiThread { Toast.makeText(this, "مدل تشخیص گفتار بارگذاری نشد: ${e.message}", Toast.LENGTH_LONG).show() }
                   }
               }
@@ -372,7 +359,7 @@ jobs:
                   @JavascriptInterface @Synchronized
                   fun start() {
                       lastPartial = ""
-                      try { recognizer?.reset() } catch (e: Throwable) {}
+                      try { recognizer?.reset() } catch (e: Exception) {}
                   }
                   @JavascriptInterface @Synchronized
                   fun acceptPcm(b64: String) {
@@ -392,7 +379,7 @@ jobs:
                                   runOnUiThread { webView.evaluateJavascript("window.__voskOnFinal(${JSONObject.quote(text)})", null) }
                               }
                           }
-                      } catch (e: Throwable) {}
+                      } catch (e: Exception) {}
                   }
                   @JavascriptInterface @Synchronized
                   fun stop() {
@@ -402,7 +389,7 @@ jobs:
                           if (text.isNotEmpty()) {
                               runOnUiThread { webView.evaluateJavascript("window.__voskOnFinal(${JSONObject.quote(text)})", null) }
                           }
-                      } catch (e: Throwable) {}
+                      } catch (e: Exception) {}
                       runOnUiThread { webView.evaluateJavascript("window.__voskOnEnd && window.__voskOnEnd()", null) }
                   }
               }
@@ -432,7 +419,7 @@ jobs:
                                   f.writeBytes(bytes)
                                   runOnUiThread { Toast.makeText(this@MainActivity, "ذخیره شد: ${f.absolutePath}", Toast.LENGTH_LONG).show() }
                               }
-                          } catch (e: Throwable) {
+                          } catch (e: Exception) {
                               runOnUiThread { Toast.makeText(this@MainActivity, "خطا در ذخیره فایل: ${e.message}", Toast.LENGTH_LONG).show() }
                           }
                       }.start()
