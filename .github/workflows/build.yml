@@ -322,7 +322,8 @@ jobs:
                               if (u != null) uris = arrayOf(u)
                           }
                           1002 -> {
-                              if (cameraUri != null) uris = arrayOf(cameraUri)
+                              val cu = cameraUri
+                              if (cu != null) uris = arrayOf(cu)
                           }
                       }
                   }
@@ -365,7 +366,7 @@ jobs:
                       val rec = recognizer ?: return
                       try {
                           val bytes = Base64.decode(b64, Base64.DEFAULT)
-                          val isEnd = rec.acceptWaveForm(bytes, bytes.length)
+                          val isEnd = rec.acceptWaveForm(bytes, bytes.size)
                           val partial = JSONObject(rec.partialResult).optString("partial", "")
                           if (partial.isNotEmpty() && partial != lastPartial) {
                               lastPartial = partial
