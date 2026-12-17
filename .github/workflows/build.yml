@@ -34,7 +34,7 @@ jobs:
 
       - name: Patch HTML and add files
         run: |
-          HTML_FILE=$(grep -rl "بازدید میدانی\|html2canvas" --exclude-dir=.git --exclude-dir=.github . | head -n 1)
+          HTML_FILE=$(find . -maxdepth 2 -name "*.html" ! -path "./.git/*" | head -n 1)
           if [ -z "$HTML_FILE" ]; then echo "No HTML file found!"; exit 1; fi
           cp "$HTML_FILE" app/src/main/assets/index.html
           python3 - <<'PY'
@@ -250,7 +250,7 @@ jobs:
                   webView.addJavascriptInterface(DownloadBridge(), "AndroidBridge")
                   webView.webChromeClient = object : WebChromeClient() {
                       override fun onPermissionRequest(request: PermissionRequest?) {
-                          runOnUiThread { request?.grant(request.resources) }
+                          runOnUiThread { request?.let { it.grant(it.resources) } }
                       }
                       override fun onShowFileChooser(webView: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
                           filePathCallback?.onReceiveValue(null)
